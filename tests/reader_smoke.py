@@ -21,7 +21,7 @@ def main():
             expect(explain).to_be_disabled()
             reader.fill("Күн жылы. " + SAMPLE + " Сабақ аяқталды.")
             # Select by keyboard as a reader would, not by calling app code.
-            reader.press("Home")
+            reader.press("Control+Home")
             for _ in "Күн жылы. Мен ":
                 reader.press("ArrowRight")
             for _ in "мектептен":
@@ -35,7 +35,7 @@ def main():
             explain.click()
             expect(page.get_by_role("heading", name="from school", exact=True)).to_be_visible()
             reader.fill("Алма қызыл.")
-            reader.press("Home")
+            reader.press("Control+Home")
             for _ in "Алма":
                 reader.press("Shift+ArrowRight")
             explain.click()
