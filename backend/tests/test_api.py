@@ -19,7 +19,7 @@ VALID = {"translation": "from school", "grammar": "Ablative case.",
 class DemoTests(unittest.TestCase):
     def test_health_does_not_disclose_config(self):
         with TestClient(create_app(Settings("demo"))) as client:
-            self.assertEqual(client.get("/health").json(), {"mode":"demo"})
+            self.assertEqual(client.get("/health").json(), {"mode":"demo","provider":"demo","model":None,"status":"ready","code":None})
 
     def test_all_six_demo_readings(self):
         with TestClient(create_app(Settings("demo"))) as client:
@@ -69,7 +69,7 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(payload["response_format"],{"type":"json_object"})
             return httpx.Response(200,json={"choices":[{"message":{"content":json.dumps(VALID)}}]})
         with self.client(provider) as client:
-            self.assertEqual(client.get("/health").json(),{"mode":"ai"})
+            self.assertEqual(client.get("/health").json(),{"mode":"ai","provider":"hosted","model":"test-model","status":"unchecked","code":None})
             r=client.post("/explain",json=QUERY)
             self.assertEqual(r.status_code,200,r.text)
             self.assertEqual(r.json(),dict(VALID,source="ai"))
@@ -102,7 +102,7 @@ class ProviderTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def get(self, **args):
-        with patch.dict(os.environ,args,clear=True),patch("app.load_dotenv"):
+        with patch.dict(os.environ,args,clear=True),patch("providers.load_dotenv"):
             return settings()
 
     def test_defaults_to_demo(self):

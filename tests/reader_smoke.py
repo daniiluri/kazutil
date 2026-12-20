@@ -1,5 +1,6 @@
 """End-to-end checks against a running *demo-mode* KazUtil (optional Playwright)."""
 import os
+import re
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -15,9 +16,11 @@ def main():
         page.on("pageerror", lambda e: exceptions.append(str(e)))
         try:
             page.goto(BASE)
-            expect(page.get_by_text("Curated demo", exact=True)).to_be_visible()
-            reader = page.get_by_role("textbox", name="Your passage")
-            explain = page.get_by_role("button", name="Explain", exact=True)
+            expect(page.locator("#provider-status")).to_be_visible()
+            expect(page.locator("html")).to_have_attribute("lang","ru")
+            expect(page.locator("#ui-language")).to_have_value("ru")
+            reader = page.get_by_role("textbox", name="Ваш текст")
+            explain = page.locator("#explain")
             expect(explain).to_be_disabled()
             reader.fill("Күн жылы. " + SAMPLE + " Сабақ аяқталды.")
             # Select by keyboard as a reader would, not by calling app code.
@@ -31,7 +34,11 @@ def main():
             explain.click()
             expect(page.get_by_role("heading", name="из школы", exact=True)).to_be_visible()
             assert posts[-1] == {"language":"ru","selection":"мектептен","context":SAMPLE}, posts[-1]
-            page.get_by_role("button", name="Explain in English").click()
+            page.locator("#ui-language").select_option("en")
+            expect(page.locator("html")).to_have_attribute("lang","en")
+            expect(page.locator("#answer-language")).to_have_value("ru")
+            reader = page.locator("#passage")
+            page.locator("#answer-language").select_option("en")
             explain.click()
             expect(page.get_by_role("heading", name="from school", exact=True)).to_be_visible()
             reader.fill("Алма қызыл.")
@@ -39,13 +46,31 @@ def main():
             for _ in "Алма":
                 reader.press("Shift+ArrowRight")
             explain.click()
-            expect(page.get_by_role("alert")).to_contain_text("demo")
-            page.get_by_role("button", name="Load sample").click()
+            expect(page.get_by_role("alert")).to_contain_text(re.compile("demo", re.I))
+            page.locator("#load-sample").click()
             page.set_viewport_size({"width":390, "height":844})
             page.get_by_role("button",name="келдім",exact=True).click()
             explain.click()
             expect(page.get_by_role("heading", name="I came", exact=True)).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.locator("#ui-language").select_option("ru")
+            expect(page.locator("#answer-language")).to_have_value("en")
+            expect(page.locator("html")).to_have_attribute("lang","ru")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.locator("#provider-help > summary").click()
+            expect(page.locator("#provider-guide")).to_have_attribute("href", re.compile(r"FREE_API\.md"))
+            if os.environ.get("KAZUTIL_SCREENSHOTS"):
+                from pathlib import Path
+                out = Path(os.environ["KAZUTIL_SCREENSHOTS"])
+                out.mkdir(parents=True,exist_ok=True)
+                page.locator("#provider-help > summary").click()
+                page.locator("#answer-language").select_option("ru")
+                page.get_by_role("button",name="мектептен",exact=True).click()
+                explain.click()
+                expect(page.get_by_role("heading",name="из школы",exact=True)).to_be_visible()
+                page.screenshot(path=str(out/"mobile-ru.png"),full_page=True)
+                page.set_viewport_size({"width":1365,"height":950})
+                page.screenshot(path=str(out/"reader-ru.png"),full_page=True)
             assert not exceptions, exceptions
             print("PASS: keyboard selection, context-only payload, RU/EN, unavailable demo, mobile layout")
         finally:

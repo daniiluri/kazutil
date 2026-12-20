@@ -2,16 +2,11 @@
 import asyncio
 from collections import deque
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
-import os
-from pathlib import Path
 from time import monotonic
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 import httpx
-from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -19,33 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from demo import lookup
 
 
-@dataclass(frozen=True)
-class Settings:
-    mode: Literal["demo", "ai"]
-    base: str = ""
-    model: str = ""
-    key: str = field(default="", repr=False)
+from providers import Settings, settings
 
 
-def settings():
-    load_dotenv(Path(__file__).with_name(".env"), override=False)
-    mode = os.getenv("KAZUTIL_MODE", "demo").strip().lower()
-    if mode == "demo":
-        return Settings("demo")
-    if mode != "ai":
-        raise ValueError("KAZUTIL_MODE must be demo or ai.")
-    base = os.getenv("KAZUTIL_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
-    model = os.getenv("KAZUTIL_MODEL", "").strip()
-    key = os.getenv("KAZUTIL_API_KEY", "").strip()
-    url = urlsplit(base)
-    local = url.hostname in {"localhost", "127.0.0.1", "::1"}
-    if not url.hostname or url.username is not None or url.password is not None or url.query or url.fragment or not (
-        url.scheme == "https" or (local and url.scheme == "http")
-    ):
-        raise ValueError("KAZUTIL_BASE_URL needs HTTPS or a loopback HTTP endpoint without embedded credentials.")
-    if not model or (not key and not local):
-        raise ValueError("Set KAZUTIL_MODEL and, for hosted providers, KAZUTIL_API_KEY in the server environment.")
-    return Settings("ai", base, model, key)
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        self.status, self.code, self.message = status, code, message
 
 
 class Strict(BaseModel):
@@ -90,6 +64,30 @@ class Explanation(Strict):
     examples: list[Example] = Field(min_length=1, max_length=4)
 
 
+def portable_schema():
+    """Keep the provider-facing schema in Google's supported JSON subset.
+    Full Pydantic validation (including length bounds) still runs on every reply.
+    """
+    schema = Explanation.model_json_schema()
+    defs = schema.get("$defs", {})
+
+    def portable(node):
+        if "$ref" in node:
+            return portable(defs[node["$ref"].split("/")[-1]])
+        out = {"type": node["type"]}
+        if "properties" in node:
+            out["properties"] = {k: portable(v) for k, v in node["properties"].items()}
+            out["required"] = node["required"]
+        if "items" in node:
+            out["items"] = portable(node["items"])
+        return out
+
+    return portable(schema)
+
+
+GEMINI_SCHEMA = portable_schema()
+
+
 class Result(Explanation):
     source: Literal["demo", "ai"]
 
@@ -116,19 +114,27 @@ def create_app(config: Settings | None = None, transport=None) -> FastAPI:
             app.state.http = client
             yield
 
-    api = FastAPI(title="KazUtil", version="0.1.0", lifespan=lifespan)
+    api = FastAPI(title="KazUtil", version="0.2.0", lifespan=lifespan)
     starts = deque()
     slots = asyncio.Semaphore(4)
+
+    @api.exception_handler(ApiError)
+    async def api_error(request: Request, exc: ApiError):
+        return JSONResponse(status_code=exc.status, content={"code": exc.code, "detail": exc.message})
 
     @api.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, exc: RequestValidationError):
         # Neither echo the learner's text nor log validation inputs.
-        return JSONResponse(status_code=422, content={"detail":
+        return JSONResponse(status_code=422, content={"code": "invalid_input", "detail":
             "Choose 1–500 characters within a sentence of at most 3,000 characters, and select ru or en."})
 
     @api.get("/health")
     async def health(request: Request):
-        return {"mode": request.app.state.config.mode}
+        c = request.app.state.config
+        issue = "api_key_missing" if c.provider == "gemini" and not c.key else None
+        status = "unavailable" if issue else ("ready" if c.mode == "demo" else "unchecked")
+        return {"mode": c.mode, "provider": c.provider, "model": c.model or None,
+                "status": status, "code": issue}
 
     @api.post("/explain", response_model=Result)
     async def explain(query: Query, request: Request):
@@ -136,36 +142,51 @@ def create_app(config: Settings | None = None, transport=None) -> FastAPI:
         if c.mode == "demo":
             item = lookup(query.selection, query.context, query.language)
             if item is None:
-                raise HTTPException(422, "Offline demo supports мектептен, үйге, or келдім in the sample sentence. Configure AI mode for other text.")
+                raise ApiError(422, "demo_unsupported", "Offline demo supports мектептен, үйге, or келдім in the sample sentence. Configure AI mode for other text.")
             return item
+        if c.provider == "gemini" and not c.key:
+            raise ApiError(503, "api_key_missing", "Set GEMINI_API_KEY in backend/.env and restart KazUtil.")
         now = monotonic()
         while starts and starts[0] <= now - 60:
             starts.popleft()
         if len(starts) >= 30 or slots.locked():
-            raise HTTPException(429, "Too many explanation requests. Try again shortly.")
+            raise ApiError(429, "busy", "Too many explanation requests. Try again shortly.")
         starts.append(now)
         async with slots:
+            client = request.app.state.http
+            payload = {
+                "model": c.model, "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": SYSTEM},
+                             {"role": "user", "content": query.model_dump_json()}],
+            }
+            if c.provider == "gemini":
+                # Google's OpenAI-compatible API supports structured JSON via json_schema.
+                payload["max_tokens"] = 1800
+                payload["response_format"] = {"type": "json_schema", "json_schema": {
+                    "name": "explanation", "schema": GEMINI_SCHEMA}}
             try:
-                res = await request.app.state.http.post(
-                    c.base + "/chat/completions",
-                    headers={"Authorization": f"Bearer {c.key}"} if c.key else {},
-                    json={"model": c.model, "messages": [
-                        {"role": "system", "content": SYSTEM},
-                        {"role": "user", "content": query.model_dump_json()}],
-                        "response_format": {"type": "json_object"}})
+                res = await client.post(
+                    c.base + "/chat/completions", headers=c.headers, json=payload,
+                    timeout=httpx.Timeout(25, connect=5))
                 if res.status_code == 429:
-                    raise HTTPException(429, "The model provider is rate-limited or out of quota.")
+                    raise ApiError(429, "provider_rate_limited", "The model provider is rate-limited or out of quota.")
                 if res.status_code in {401, 403}:
-                    raise HTTPException(502, "The provider rejected the server credentials. Check the backend configuration.")
+                    raise ApiError(502, "provider_auth", "The provider rejected the server credentials.")
+                if res.status_code == 404:
+                    raise ApiError(502, "provider_model_unavailable", "The selected model is not available to this project.")
+                if res.status_code == 402:
+                    raise ApiError(502, "provider_billing", "The provider requires billing; no paid fallback was attempted.")
                 res.raise_for_status()
                 raw = res.json()["choices"][0]["message"]["content"]
                 output = Explanation.model_validate_json(raw)
             except httpx.TimeoutException:
-                raise HTTPException(504, "The model provider timed out. Please try again.") from None
-            except httpx.HTTPError:
-                raise HTTPException(502, "Could not complete the model request. Check the provider URL, model and JSON-mode support.") from None
+                raise ApiError(504, "provider_timeout", "Generation timed out. Try a shorter selection.") from None
+            except httpx.RequestError:
+                raise ApiError(502, "provider_unavailable", "Could not reach the model provider.") from None
+            except httpx.HTTPStatusError:
+                raise ApiError(502, "provider_unavailable", "The configured model did not accept the request.") from None
             except (KeyError, IndexError, TypeError, ValueError, ValidationError):
-                raise HTTPException(502, "The provider returned an incomplete explanation. Try again.") from None
+                raise ApiError(502, "bad_output", "The model returned an incomplete explanation. Try again.") from None
         return Result(source="ai", **output.model_dump())
 
     return api

@@ -1,10 +1,12 @@
-# KazUtil · Қазақша reading companion
+# KazUtil · Қазақша
 
-Highlight a Kazakh word or phrase and learn what it means **in its sentence**. Alongside the passage, the reader shows the translation, grammar, word parts, useful vocabulary and another example. Choose explanations in Russian or English.
+[English guide](README.en.md) · [Бесплатный API для своего текста](FREE_API.md)
 
-## Try it locally
+Читайте текст на казахском и разбирайте его на месте. Выделите слово или фразу и нажмите **«Объяснить»**: рядом появятся перевод именно в этом контексте, разбор формы, правило и пример. Интерфейс по умолчанию на русском. Язык интерфейса и язык объяснений переключаются независимо: можно оставить меню на русском, а разбор читать по-английски.
 
-Install **Python 3.10+** (with venv), **Node.js 22.12+ LTS** (or Node 20.19+), npm and Git. In a terminal:
+## Быстрая проверка без модели
+
+Нужны Git, Python 3.10+ с модулем venv, Node.js 22.12+ LTS (или 20.19+) с npm.
 
 ```sh
 git clone --branch feat/kazutil-reader https://github.com/daniiluri/kazutil.git
@@ -12,60 +14,32 @@ cd kazutil
 python3 run.py
 ```
 
-On Windows, use `py run.py` if `python3` is unavailable. The launcher creates a project virtual environment, installs pinned backend dependencies and builds the frontend from its npm lockfile. First launch requires internet for dependencies. Visit **http://127.0.0.1:8000**, keep the terminal open, and press Ctrl+C to stop. If that port is used, run `python3 run.py --port 8100`.
+Если проект уже скачан, перейдите в его папку, переключитесь на ветку `feat/kazutil-reader` и выполните `git pull --ff-only`. В Windows вместо `python3` можно использовать `py`.
 
-**First test (no account or API key):** In *Мен мектептен үйге келдім.*, highlight **мектептен** (or choose its shortcut), then click **Explain**. Russian should show **из школы**, with the ablative ending **-тен**. Switch to **EN** and click **Explain** again to get **from school**. Try **үйге** and **келдім** next.
+Откройте **http://127.0.0.1:8000**. При первом запуске загрузятся зависимости и соберётся интерфейс. Чтобы остановить его, нажмите Ctrl+C в терминале.
 
-**Demo mode is deliberately small.** It contains six authored readings: three words in that sample, in two languages. It does not guess at other passages. For arbitrary pasted Kazakh, enable AI mode below.
+Без настройки модель не вызывается. В предложении **Мен мектептен үйге келдім.** выделите **мектептен** и нажмите **«Объяснить»**. Перевод: **«из школы»**. Окончание **-тен** показывает, откуда пришёл говорящий. Попробуйте также **үйге** и **келдім**. Эти три разбора подготовлены заранее на двух языках. Для любого другого текста нужна модель.
 
-## Use AI on your own passages
+## Для своего текста: бесплатный API
 
-1. Stop the server. Copy `backend/.env.example` to `backend/.env`.
-2. Set `KAZUTIL_MODE=ai`, `KAZUTIL_BASE_URL` to your trusted provider's **OpenAI-compatible API base**, `KAZUTIL_MODEL` to a model ID your account can access, and `KAZUTIL_API_KEY` to your API key. The provider must support **chat completions and JSON object output**. A locally running compatible provider may use HTTP on loopback and omit the key; remote endpoints require HTTPS and a key.
-3. Rerun `python3 run.py`. Check the header says **AI mode**, paste a paragraph, select a word or phrase, choose RU or EN and click Explain.
+Создайте ключ в [Google AI Studio](https://aistudio.google.com/apikey) для проекта **Free Tier без подключённого биллинга**. Остановите пример (Ctrl+C) и запустите `python3 run.py --gemini`. Введите ключ в скрытом приглашении терминала: он действует только в этой сессии и не записывается на диск. Вставьте свой текст и попробуйте выделить, например, **кітапты** в предложении **Мен кітапты оқыдым.** Не нужно скачивать модель, покупать токены или запускать что-либо на VPS. [Пошаговая инструкция и ограничения тарифа](FREE_API.md). Не вставляйте ключ в браузер, чат или GitHub. Если позже вы сами решите перейти на платный API, останется тот же интерфейс и изменится только серверная конфигурация.
 
-The key belongs on the backend only. Never add it to frontend code, a Git commit or a screenshot. The app keeps the passage in memory and does not store reading history. In AI mode, clicking Explain sends the selection and its surrounding sentence (not the entire passage unless it is the sentence), plus your language choice, to the configured provider. Provider usage charges and retention policies may apply. Generated translations and grammatical analyses can be wrong. Keep this server on loopback; it has no login and is not intended for public hosting.
+## Что отправляется
 
-## Project map
+Простое выделение текста не отправляет запрос. После нажатия кнопки сервер получает только выделение, окружающее предложение и язык объяснения. При разборе через API эти данные передаются провайдеру; не используйте конфиденциальные тексты. Приложение не сохраняет историю текстов. Автоматические разборы, особенно для неоднозначных форм, могут ошибаться.
 
-- `frontend/`: React, TypeScript, Vite. The textarea captures exact selection offsets and extracts sentence context, including keyboard selections. The reader handles empty, loading, unsupported-demo and error states.
-- `backend/app.py`: FastAPI input/output schemas and a server-side model adapter; `backend/demo.py`: offline bilingual reference examples.
-- `kazutil_server.py`: same-origin application and compiled frontend. `run.py`: one-command local launcher.
-- No database, browser extension, public hosting or model training in this version.
+## Для разработки
 
-### API
+- `frontend/`: React + TypeScript, сборка Vite. `backend/`: FastAPI, проверка полей, демонстрационные разборы, адаптер модели.
+- `GET /health` сообщает режим и доступность. `POST /explain` принимает `selection`, `context`, `language` (`ru` или `en`); возвращает перевод, грамматику, морфемы, лексику и примеры.
+- Лимиты: до 500 символов в выделении и 3000 в контексте. Сервер рассчитан на локальное использование. Для размещения в интернете потребуется отдельная настройка доступа; здесь её нет.
 
-`GET /health` → `{"mode":"demo"}` or `{"mode":"ai"}`.
-
-`POST /explain` with `Content-Type: application/json`:
-
-```json
-{"selection":"мектептен","context":"Мен мектептен үйге келдім.","language":"ru"}
-```
-
-The result includes `source` (demo/ai), `translation`, `grammar`, `morphology` (part/meaning), `vocabulary` (word/meaning) and `examples` (kazakh/translation). The selection must be part of the context. Limits: 500 characters for the selection; 3,000 for its context.
-
-### Development and tests
-
-After the first launch, start the backend from the repository root:
-
-```sh
-(cd backend && ../.venv/bin/python -m uvicorn app:app --reload --port 8000)
-```
-
-In a second terminal, run `cd frontend && npm run dev`; open the localhost URL printed by Vite. Its dev server proxies `/health` and `/explain` to the API. To run the backend suite (including simulated provider success, malformed responses and failures), from the root:
+После первого запуска (macOS/Linux):
 
 ```sh
 (cd backend && ../.venv/bin/python -m unittest discover -s tests -v)
 (cd frontend && npm test && npm run build)
+python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
-For the optional browser regression suite, start the normal demo via `python3 run.py`. In a separate terminal, from the root:
-
-```sh
-.venv/bin/python -m pip install playwright
-.venv/bin/python -m playwright install chromium
-.venv/bin/python tests/reader_smoke.py
-```
-
-Use `CHROMIUM_PATH` for an existing Chromium executable, or `KAZUTIL_TEST_URL` for another local port. On Windows, use `.venv\Scripts\python.exe` in place of `.venv/bin/python` and run commands from the indicated directories. No provider key is needed for any of these tests.
+Для разработки в двух терминалах запустите `(cd backend && ../.venv/bin/python -m uvicorn app:app --reload)` и `(cd frontend && npm run dev)`. Настройка браузерного теста и инструкции для Windows есть в [English guide](README.en.md#development-and-tests).

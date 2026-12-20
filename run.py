@@ -1,5 +1,6 @@
 """Start a local KazUtil reader, installing its dependencies on first use."""
 import argparse
+from getpass import getpass
 import hashlib
 import os
 from pathlib import Path
@@ -27,10 +28,28 @@ def changed(marker, signature_value):
     return not marker.is_file() or marker.read_text().strip() != signature_value
 
 
+def server_environment(gemini: bool):
+    """Only the server process receives a key entered for this session."""
+    env = os.environ.copy()
+    if not gemini:
+        return env
+    env["KAZUTIL_MODE"] = "gemini"
+    if not env.get("GEMINI_API_KEY", "").strip():
+        if not sys.stdin.isatty():
+            sys.exit("Set GEMINI_API_KEY for non-interactive use, or configure backend/.env (see FREE_API.md).")
+        key = getpass("Ключ бесплатного проекта Gemini (ввод скрыт, не сохраняется): ").strip()
+        if not key:
+            sys.exit("Ключ не введён. См. FREE_API.md или запустите без --gemini для примера.")
+        env["GEMINI_API_KEY"] = key
+    return env
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--rebuild", action="store_true", help="reinstall dependencies and rebuild the reader")
+    parser.add_argument("--gemini", action="store_true",
+                        help="use Gemini API; prompts privately for a session-only key unless GEMINI_API_KEY is set")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
@@ -54,8 +73,9 @@ def main():
         subprocess.run([npm, "ci"], cwd=WEB, check=True)
         subprocess.run([npm, "run", "build"], cwd=WEB, check=True)
         web_marker.write_text(web_sig)
-    print(f"Open http://127.0.0.1:{args.port}  (Ctrl+C to stop)", flush=True)
-    subprocess.run([str(PYTHON), "-m", "uvicorn", "kazutil_server:app", "--host", "127.0.0.1", "--port", str(args.port)], cwd=ROOT, check=True)
+    server_env = server_environment(args.gemini)
+    print(f"Откройте / Open http://127.0.0.1:{args.port}  (Ctrl+C to stop)", flush=True)
+    subprocess.run([str(PYTHON), "-m", "uvicorn", "kazutil_server:app", "--host", "127.0.0.1", "--port", str(args.port)], cwd=ROOT, env=server_env, check=True)
 
 
 if __name__ == "__main__":
